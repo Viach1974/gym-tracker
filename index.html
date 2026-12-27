@@ -105,6 +105,9 @@
     background:var(--card2);border:1px solid transparent;color:var(--muted);position:relative}
   .cell.done{background:rgba(52,211,153,.18);border-color:rgba(52,211,153,.5);color:var(--txt);font-weight:700}
   .cell.miss{background:rgba(71,85,105,.18);color:#64748b}
+  .cell{color:var(--txt);font-family:inherit;cursor:pointer}
+  .cell.planned{background:rgba(34,211,238,.14);border-color:var(--accent2)}
+  .cell.partial{background:rgba(245,158,11,.18);border-color:var(--warn)}
   .cell.rest{opacity:.45}
   .cell.today{border-color:var(--accent2)}
   .cell.empty{background:none;border:0}
@@ -166,7 +169,7 @@
 
 <nav><div class="navinner">
   <button class="tab" data-tab="today"><svg viewBox="0 0 24 24"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>Сегодня</button>
-  <button class="tab" data-tab="streak"><svg viewBox="0 0 24 24"><path d="M8 2v3M16 2v3M3 9h18"/><rect x="3" y="4" width="18" height="18" rx="2"/></svg>Серия</button>
+  <button class="tab" data-tab="streak"><svg viewBox="0 0 24 24"><path d="M8 2v3M16 2v3M3 9h18"/><rect x="3" y="4" width="18" height="18" rx="2"/></svg>Календарь</button>
   <button class="tab" data-tab="progress"><svg viewBox="0 0 24 24"><path d="M3 3v18h18"/><path d="M7 14l3-4 3 3 5-7"/></svg>Прогресс</button>
   <button class="tab" data-tab="more"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="1.6"/><circle cx="5" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg>Ещё</button>
 </div></nav>
@@ -288,7 +291,7 @@ function load(){
   try{d=JSON.parse(localStorage.getItem(KEY));}catch(e){}
   if(!d||!d.sessions){                            // primary missing/corrupt → fall back before writing anything
     let b=null;try{b=JSON.parse(localStorage.getItem(BKEY));}catch(e){}
-    if(b&&b.sessions&&(Object.keys(b.sessions).length||b.custom||b.exerciseChanges||b.plans||b.workouts||b.weeks)){d=b;restored=true;}
+    if(b&&b.sessions&&(Object.keys(b.sessions).length||b.custom||b.exerciseChanges||b.plans||b.workouts||b.weeks||Object.keys(b.overrides||{}).length)){d=b;restored=true;}
   }
   if(!d||!d.sessions)d={meta:{startDate:null},sessions:{}};
   if(!d.settings)d.settings={unit:'kg'};
@@ -302,7 +305,7 @@ function save(){
   const j=JSON.stringify(data);
   try{
     localStorage.setItem(KEY,j);
-    if(data.custom||data.exerciseChanges||data.plans||data.workouts||data.weeks||Object.keys(data.sessions).length)localStorage.setItem(BKEY,j);
+    if(data.custom||data.exerciseChanges||data.plans||data.workouts||data.weeks||Object.keys(data.overrides||{}).length||Object.keys(data.sessions).length)localStorage.setItem(BKEY,j);
   }catch(e){window.driveStatus?.('Ошибка сохранения. Скачайте копию на устройство.','error');alert('Не удалось сохранить данные в браузере. Скачайте копию в разделе «Ещё».');return}
   window.driveChanged?.();
 }
@@ -340,15 +343,18 @@ function weekFor(date){
   const offset=data.shifts?.findLast(v=>v.from<=date)?.days||0;
   return days.map((_,i)=>PROGRAM[(i-offset+7)%7].id);
 }
-function defaultProg(s){return workout(weekFor(s)[dow(s)])||PROGRAM[5]}
+function defaultProg(s){return PROGRAM[5]}
 function hasResults(s){return !!(s?.completed||Object.keys(s?.sets||{}).length)}
+function assignedWorkout(s){
+  const p=workout(data.overrides?.[s]);
+  return p&&(!p.removed||s<todayStr())?p:null;
+}
 function prog(s){
-  const manual=workout(data.overrides?.[s]);
-  if(manual&&(!manual.removed||s<todayStr()))return manual;
   const session=getSession(s);
   if(hasResults(session)&&workout(session.dayId))return workout(session.dayId);
-  return defaultProg(s);
+  return assignedWorkout(s)||defaultProg(s);
 }
+
 function shortDow(s){return ['Вс','Пн','Вт','Ср','Чт','Пт','Сб'][dow(s)]}
 function commitPlan(patch){
   const next={...data,...patch};
@@ -371,30 +377,51 @@ function assignDay(i,id){
   if(!saveWeek(ids))render();
 }
 function swapHTML(){
-  const eff=prog(cur),cal=defaultProg(cur),changed=eff.id!==cal.id;
+  const session=getSession(cur);
+  if(hasResults(session))return '<div class="hint" style="margin-bottom:12px">На эту дату уже записаны результаты. Они сохранены отдельно от плана.</div>';
+  const selected=assignedWorkout(cur);
   const choices=[...activeWorkouts(),PROGRAM[5]];
-  if(eff.removed&&changed)choices.push(eff);
-  return `<div class="row between" style="margin-bottom:12px">
-    <span class="muted small">${changed?'На эту дату':'Тренировка'}</span>
-    <div style="flex:1;min-width:0;max-width:260px"><select aria-label="Тренировка на дату" onchange="onSwap(this.value)">
-    <option value="">По плану · ${shortDow(cur)} ${cal.name}</option>
-    ${choices.filter(p=>p.id!==cal.id).map(p=>`<option value="${p.id}" ${eff.id===p.id?'selected':''}>${p.name}</option>`).join('')}
-    </select></div></div>`;
+  if(selected?.removed)choices.push(selected);
+  return '<div class="card"><label for="dateWorkout"><b>Тренировка на дату</b></label><select id="dateWorkout" style="width:100%;margin-top:8px" onchange="onSwap(this.value)">'+
+    '<option value="">Не запланировано</option>'+
+    choices.map(p=>'<option value="'+p.id+'" '+(selected?.id===p.id?'selected':'')+'>'+p.name+'</option>').join('')+
+    '</select>'+
+    (selected?'<div style="margin-top:12px"><label for="moveDate" class="small muted">Перенести на другую дату</label><div class="row"><input id="moveDate" type="date" min="'+todayStr()+'" value="'+(cur>=todayStr()?addDays(cur,1):todayStr())+'" style="flex:1;min-width:0;color-scheme:dark"><button class="btn sm ghost" onclick="movePlan(byId(\'moveDate\').value)">Перенести</button></div><button class="btn sm ghost" style="margin-top:8px" onclick="onSwap(\'\')">Убрать из плана</button></div>':'')+
+    '</div>';
 }
 function onSwap(id){
-  const target=workout(id)||defaultProg(cur);
   const session=getSession(cur);
-  if(hasResults(session)&&!confirm('На эту дату уже записаны результаты. Изменить тренировку и сохранить введённые подходы?')){render();return}
+  if(hasResults(session)){alert('Результаты этой даты уже сохранены. План нельзя изменить.');render();return}
+  const target=id?workout(id):null;
+  if(id&&(!target||target.removed)){render();return}
   const overrides={...data.overrides};
   if(id)overrides[cur]=id;else delete overrides[cur];
   const patch={overrides};
-  if(session)patch.sessions={...data.sessions,[cur]:{...session,dayId:target.id,type:target.type}};
-  const week=weekFor(cur),index=week.indexOf(target.id);
-  if(id&&cur===todayStr()&&index>=0&&confirm('Сдвинуть всю неделю под выбранную тренировку? ОК — сдвинуть, Отмена — изменить только эту дату.')){
-    delete overrides[cur];
-    saveWeek(week.map((_,i)=>week[(i+index-dow(cur)+7)%7]),patch);
-  }else commitPlan(patch);
+  if(session){
+    const sessions={...data.sessions};
+    delete sessions[cur]; // only empty draft, never actual results
+    patch.sessions=sessions;
+  }
+  commitPlan(patch);
 }
+function movePlan(date){
+  const from=cur, plan=assignedWorkout(from);
+  if(!plan||hasResults(getSession(from)))return;
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(date)||fmt(parse(date))!==date||date<todayStr()||date===from){
+    alert('Выберите другую дату, начиная с сегодняшнего дня.');return;
+  }
+  if(assignedWorkout(date)||hasResults(getSession(date))){
+    alert('На эту дату уже есть тренировка или результаты. Выберите свободную дату.');return;
+  }
+  const overrides={...data.overrides,[date]:plan.id};
+  delete overrides[from];
+  const sessions={...data.sessions};
+  if(sessions[from]&&!hasResults(sessions[from]))delete sessions[from];
+  if(sessions[date]&&!hasResults(sessions[date]))delete sessions[date];
+  cur=date;
+  if(!commitPlan({overrides,sessions})){cur=from;render()}
+}
+
 function isScheduled(s){return prog(s).type!=='rest'}
 function pretty(s){const d=parse(s);return d.toLocaleDateString('ru-RU',{weekday:'long',month:'short',day:'numeric'})}
 
@@ -654,15 +681,20 @@ function editButton(p){
 }
 
 function renderToday(){
-  const p=prog(cur);const isToday=cur===todayStr();
-  let h=`<div class="datebar">
-    <button class="navbtn" onclick="shift(-1)">‹</button>
-    <div class="daychip"><div class="d">${isToday?'Сегодня':pretty(cur).split(',')[0]}</div>
-      <div class="t">${pretty(cur)}</div></div>
-    <button class="navbtn" onclick="shift(1)" ${cur>=todayStr()?'disabled style=\"opacity:.3\"':''}>›</button>
-  </div>`;
-  h+=deloadBanner();
+  const p=prog(cur),isToday=cur===todayStr(),future=cur>todayStr();
+  let h='<div class="datebar"><button class="navbtn" onclick="shift(-1)">‹</button><div class="daychip"><div class="d">'+(isToday?'Сегодня':pretty(cur).split(',')[0])+'</div><div class="t">'+pretty(cur)+' '+parse(cur).getFullYear()+'</div></div><button class="navbtn" onclick="shift(1)">›</button></div>';
+  h+='<button class="btn sm ghost" style="margin-bottom:12px" onclick="tab=\'streak\';calMonth={y:parse(cur).getFullYear(),m:parse(cur).getMonth()};render()">Открыть календарь</button>';
+  if(!future)h+=deloadBanner();
   h+=swapHTML();
+  if(!assignedWorkout(cur)&&!hasResults(getSession(cur))){
+    h+='<div class="card center"><h2 class="title">Тренировка не запланирована</h2><p class="hint">Выберите тренировку выше или создайте новый шаблон в разделе «Ещё».</p></div>';
+    return done(h);
+  }
+  if(future){
+    h+='<div class="card"><h2 class="title">'+p.name+'</h2><p class="hint">Запланировано на '+pretty(cur)+'. Результаты можно внести в день тренировки или позже.</p>'+
+      (p.type==='rest'?'':exercises(p).map(e=>'<div class="workItem">'+e.name+' · '+e.sets+' подх.</div>').join(''))+'</div>';
+    return done(h);
+  }
 
   if(p.type==='rest'){
     h+=`<div class="card center"><div style="font-size:34px">🛌</div>
@@ -739,8 +771,9 @@ function allTimeBest(ex){
 function done(h){view.innerHTML=h}
 
 /* input handlers */
-function shift(n){const nd=addDays(cur,n);if(nd>todayStr())return;cur=nd;render()}
+function shift(n){cur=addDays(cur,n);render()}
 function editSet(id,i,key,input){
+  if(cur>todayStr()||prog(cur).type==='rest')return;
   const raw=input.value.trim().replace(',','.');
   const valid=raw==='' || ((key==='w'?/^\d+(?:\.\d*)?$/:/^\d+$/).test(raw) && Number.isFinite(+raw));
   input.setAttribute('aria-invalid',String(!valid));
@@ -768,6 +801,7 @@ function finishEdit(id,i,key,input){
 }
 
 function toggleComplete(){
+  if(cur>todayStr()||prog(cur).type==='rest')return;
   const s=ensureSession(cur);
   s.completed=!s.completed;
   if(s.completed&&!data.meta.startDate)data.meta.startDate=cur;
@@ -778,7 +812,7 @@ function toggleComplete(){
 /* ---------- Streak tab ---------- */
 function renderStreak(){
   const wp=weekProgress();
-  let h=`<h2 class="title">Серия тренировок</h2><div class="sub">Учитываются дни тренировок и восстановления. Дни отдыха не прерывают серию.</div>
+  let h=`<h2 class="title">Календарь тренировок</h2><div class="sub">Выберите любую дату, чтобы назначить тренировку. Дни без плана не считаются пропущенными.</div>
   <div class="statgrid">
     <div class="stat"><div class="v a">${currentStreak()}</div><div class="l">Сейчас 🔥</div></div>
     <div class="stat"><div class="v b">${longestStreak()}</div><div class="l">Рекорд</div></div>
@@ -788,7 +822,8 @@ function renderStreak(){
   h+=`<div class="legend">
     <span><span class="dot" style="background:rgba(52,211,153,.6)"></span>Выполнено</span>
     <span><span class="dot" style="background:rgba(71,85,105,.5)"></span>Пропуск</span>
-    <span><span class="dot" style="background:var(--card2);border:1px solid var(--line)"></span>По плану</span>
+    <span><span class="dot" style="background:rgba(34,211,238,.18);border:1px solid var(--accent2)"></span>Запланировано</span>
+    <span><span class="dot" style="background:rgba(245,158,11,.2)"></span>Есть результаты</span>
     <span><span class="dot" style="background:var(--card2);opacity:.45"></span>Отдых</span>
   </div>`;
   done(h);
@@ -812,17 +847,18 @@ function calendarHTML(){
   for(let day=1;day<=days;day++){
     const ds=fmt(new Date(y,m,day));
     let cls='cell';
-    if(!isScheduled(ds))cls+=' rest';
-    else if(isDone(ds))cls+=' done';
-    else if(ds<ts)cls+=' miss';
+    if(isDone(ds))cls+=' done';
+    else if(hasResults(getSession(ds)))cls+=' partial';
+    else if(isScheduled(ds))cls+=ds<ts?' miss':' planned';
+    else if(assignedWorkout(ds))cls+=' rest';
     if(ds===ts)cls+=' today';
-    h+=`<div class="${cls}" onclick="jump('${ds}')">${day}</div>`;
+    h+=`<button type="button" class="${cls}" aria-label="${pretty(ds)}: ${isDone(ds)?'выполнено':hasResults(getSession(ds))?'есть результаты':assignedWorkout(ds)?.name||'нет плана'}" title="${assignedWorkout(ds)?.name||'Нет плана'}" onclick="jump('${ds}')">${day}</button>`;
   }
   h+=`</div></div>`;
   return h;
 }
 function calShift(n){let {y,m}=calMonth;m+=n;if(m<0){m=11;y--}if(m>11){m=0;y++}calMonth={y,m};render()}
-function jump(ds){if(ds>todayStr())return;cur=ds;tab='today';render();window.scrollTo(0,0)}
+function jump(ds){cur=ds;tab='today';render();window.scrollTo(0,0)}
 
 /* ---------- Progress tab ---------- */
 function renderProgress(){
@@ -899,26 +935,22 @@ function saveWorkout(){
 }
 function deleteWorkout(id){
   const entry=workout(id);
-  if(!confirm('Удалить «'+entry.title+'» из списка? В расписании её заменит отдых. Записанные результаты сохранятся.'))return;
+  if(!confirm('Удалить «'+entry.title+'» из списка? Будущие планы этой тренировки будут сняты. Записанные результаты сохранятся.'))return;
   const workouts={...data.workouts,[id]:{name:entry.title,removed:true}};
-  const ids=weekFor(todayStr()).map(key=>key===id?'rest':key);
-  saveWeek(ids,{workouts});
+  const overrides={...data.overrides};
+  for(const date of Object.keys(overrides)){
+    if(date>=todayStr()&&overrides[date]===id&&!hasResults(getSession(date)))delete overrides[date];
+  }
+  commitPlan({workouts,overrides});
 }
 function planner(){
-  const list=activeWorkouts(),ids=weekFor(todayStr());
-  return `<button class="btn sm" style="margin:12px 0" onclick="openWorkout()">+ Создать тренировку</button>
-    <div class="card"><b>Расписание недели</b>
-    <p class="hint">Выберите тренировку или отдых для каждого дня. Изменения сохраняются сразу и действуют с сегодняшнего дня. Заполненные дни и разовые замены сохраняются.</p>
-    ${dayOrder.map(i=>`<label class="weekday"><span>${days[i]}</span><select aria-label="${days[i]}" onchange="assignDay(${i},this.value)">
-      ${[PROGRAM[5],...list].map(p=>`<option value="${p.id}" ${ids[i]===p.id?'selected':''}>${p.name}</option>`).join('')}
-    </select></label>`).join('')}</div>
-    <div class="card"><b>Мои тренировки</b>
-    ${list.map(p=>`<div class="workItem"><strong>${p.name}</strong> <span class="muted small">· ${exercises(p).length} упр.</span>
-      <div class="row"><button class="planLink" onclick="openEditor('${p.id}')">Упражнения</button>
-      <button class="planLink" onclick="openWorkout('${p.id}')">Переименовать</button>
-      <button class="planLink danger" onclick="deleteWorkout('${p.id}')">Удалить</button></div></div>`).join('')||'<p class="hint">Создайте первую тренировку и назначьте её на день недели.</p>'}
-    </div>`;
+  const list=activeWorkouts();
+  return '<div class="card"><b>Планирование по датам</b><p class="hint">Откройте календарь, выберите число и назначьте тренировку. Дни недели больше не определяют план.</p><button class="btn sm ghost" onclick="tab=\'streak\';render()">Календарь</button></div>'+
+    '<button class="btn sm" style="margin:12px 0" onclick="openWorkout()">+ Создать тренировку</button><div class="card"><b>Мои тренировки</b>'+
+    (list.map(p=>'<div class="workItem"><strong>'+p.name+'</strong> <span class="muted small">· '+exercises(p).length+' упр.</span>'+
+      '<div class="row"><button class="planLink" onclick="openEditor(\''+p.id+'\')">Упражнения</button><button class="planLink" onclick="openWorkout(\''+p.id+'\')">Переименовать</button><button class="planLink danger" onclick="deleteWorkout(\''+p.id+'\')">Удалить</button></div></div>').join('')||'<p class="hint">Создайте первую тренировку и назначьте её на дату.</p>')+'</div>';
 }
+
 function renderMore(){
   let h=`<h2 class="title">Программа и данные</h2>
     <div class="card" style="margin-top:12px"><b>Google Диск</b>
