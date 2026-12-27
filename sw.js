@@ -1,6 +1,6 @@
 // Increment for each release. Keep the previous shell until its windows close.
 const prefix='gym-tracker-shell-';
-const version=prefix+'2';
+const version=prefix+'3';
 const root=self.registration.scope;
 const shell=['index.html','drive.js','manifest.webmanifest','icon-192.png','icon-512.png']
   .map(path=>new URL(path,root).href);

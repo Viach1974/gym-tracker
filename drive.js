@@ -3,6 +3,7 @@ const CLIENT_ID = '690906677376-26f4b16vcf6cbbch61fvvodph5tj2kcu.apps.googleuser
 const SCOPE='https://www.googleapis.com/auth/drive.file';
 const api='https://www.googleapis.com/drive/v3/files';
 const syncKey=KEY+'.drive';
+const keepCopies=10;
 let token='',epoch=0,busy=false,timer,deadline=0;
 const sessionFlag=syncKey+'.session';
 let expiryTimer,retryTimer,authPending=false,loadingGoogle=false;
@@ -136,7 +137,7 @@ async function request(url,run,options={}){
 async function listFiles(kind,run){
   const files=[];
   const params=new URLSearchParams({q:"trashed = false and appProperties has { key='gymTracker' and value='"+kind+"' }",
-    fields:'nextPageToken,incompleteSearch,files(id,createdTime,appProperties)',spaces:'drive',pageSize:'1000'});
+    fields:'nextPageToken,incompleteSearch,files(id,name,parents,ownedByMe,createdTime,appProperties)',spaces:'drive',pageSize:'1000'});
   for(;;){
     const page=await request(api+'?'+params,run);
     if(page.incompleteSearch)throw Error('Не удалось проверить все копии.');
@@ -149,6 +150,34 @@ function tips(files){
   const parents=new Set(files.flatMap(f=>(f.appProperties.parent||'').split(',')));
   return files.filter(f=>!parents.has(f.id));
 }
+// Follow the parent chain rather than relying on clocks on different devices.
+// Remove oldest first so an interrupted cleanup never splits the history.
+async function trimHistory(files,latest,run){
+  if(files.length<=keepCopies)return;
+  const heads=tips(files);
+  if(heads.length!==1||heads[0].id!==latest)return;
+  const byId=new Map(files.map(f=>[f.id,f]));
+  const chain=[];
+  const folderId=heads[0].parents?.[0];
+  if(!folderId)return;
+  let node=heads[0];
+  while(node){
+    if(!byId.delete(node.id)||node.parents?.[0]!==folderId||
+       node.appProperties?.gymTracker!=='snapshot1'||!node.ownedByMe)return;
+    chain.push(node);
+    node=byId.get(node.appProperties.parent);
+  }
+  if(byId.size)return;
+  const folders=await listFiles('folder1',run);
+  if(!folders.some(f=>f.id===folderId&&f.ownedByMe))return;
+  for(const old of chain.slice(keepCopies).reverse()){
+    if(!/^gym-\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d\.\d{3}Z\.json$/.test(old.name))return;
+    if(run!==epoch||!navigator.onLine)return;
+    await request(api+'/'+encodeURIComponent(old.id)+'?fields=id,trashed',run,{
+      method:'PATCH',body:new Blob([JSON.stringify({trashed:true})],{type:'application/json'})
+    });
+  }
+}
 async function upload(raw,parent,run){
   const folders=await listFiles('folder1',run);
   const folder=folders[0]||await request(api+'?fields=id',run,{method:'POST',body:new Blob([JSON.stringify({
@@ -159,7 +188,7 @@ async function upload(raw,parent,run){
     appProperties:{gymTracker:'snapshot1',parent:parent||'root'}};
   form.append('metadata',new Blob([JSON.stringify(meta)],{type:'application/json'}));
   form.append('file',new Blob([raw],{type:'application/json'}));
-  return request('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id',run,{method:'POST',body:form});
+  return request('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,parents',run,{method:'POST',body:form});
 }
 function driveChanged(){
   clearTimeout(timer);
@@ -182,10 +211,15 @@ async function synchronize(manual){
     const base=JSON.parse(localStorage.getItem(syncKey)||'{}');
     const files=await listFiles('snapshot1',run);
     if(!unchanged())return;
-    if(base.id&&!files.some(f=>f.id===base.id))throw Error('Предыдущая копия не найдена. Проверьте аккаунт и корзину Диска.');
     const heads=tips(files);
     if(heads.length>1||(!heads.length&&files.length))throw Error('На Диске несколько независимых версий. Скачайте локальную копию и сравните файлы в папке «Дневник тренировок». Автозапись остановлена.');
     const head=heads[0];
+    let latest=head;
+    const missing=base.id&&!files.some(f=>f.id===base.id);
+    if(missing&&(!head||(base.folder&&base.folder!==head.parents?.[0])))
+      throw Error('Папка дневника не найдена. Проверьте аккаунт Google и корзину Диска.');
+    if(missing&&!base.folder&&(!manual||!confirm('Предыдущая копия больше не хранится на Диске. Проверьте аккаунт Google. Сравнить данные с последней копией?')))
+      throw Error('Проверьте аккаунт и нажмите «Синхронизировать» для сравнения версий.');
     if(head&&head.id!==base.id){
       const remote=await request(api+'/'+encodeURIComponent(head.id)+'?alt=media',run);
       if(!remote?.sessions||!remote.meta||!remote.settings)throw Error('Неверный формат облачной копии.');
@@ -202,15 +236,26 @@ async function synchronize(manual){
         localStorage.setItem(BKEY,incoming);
         render();
       }
-      localStorage.setItem(syncKey,JSON.stringify({id:head.id,raw:incoming}));
+      localStorage.setItem(syncKey,JSON.stringify({id:head.id,raw:incoming,folder:head.parents?.[0]}));
     }else if(!head||base.raw!==raw){
       if(!head&&(!manual||!confirm('Создать первую копию текущего дневника в вашем Google Диске? Если у вас есть файл с другого устройства, сначала загрузите его в разделе «Ещё».')))return driveStop();
       const result=await upload(raw,head?.id,run);
       if(run!==epoch)return;
-      localStorage.setItem(syncKey,JSON.stringify({id:result.id,raw}));
+      latest=result;
+      localStorage.setItem(syncKey,JSON.stringify({id:result.id,raw,folder:result.parents?.[0]}));
       if(!unchanged())return driveChanged();
+    }else if(!base.folder&&head.parents?.[0]){
+      localStorage.setItem(syncKey,JSON.stringify({...base,folder:head.parents[0]}));
     }
     driveStatus('Синхронизировано · '+new Date().toLocaleTimeString('ru-RU'),'ok');
+    if(files.length+(latest===head?0:1)>keepCopies){
+      try{
+        const current=latest===head?files:await listFiles('snapshot1',run);
+        await trimHistory(current,latest.id,run);
+      }catch{
+        if(run===epoch&&state==='ok')driveStatus('Данные синхронизированы. Очистку старых копий повторим при следующей проверке.','ok');
+      }
+    }
   }catch(e){
     if(run===epoch){
       driveStatus((e.name==='Error'?e.message:'Сбой связи или недостаточно места.')+' Синхронизация не завершена.','error');
