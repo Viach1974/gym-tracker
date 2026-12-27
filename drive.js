@@ -1,5 +1,5 @@
 // Only a public OAuth web client ID belongs here. Never use a client secret.
-const CLIENT_ID = '';
+const CLIENT_ID = '690906677376-26f4b16vcf6cbbch61fvvodph5tj2kcu.apps.googleusercontent.com';
 const SCOPE='https://www.googleapis.com/auth/drive.file';
 const api='https://www.googleapis.com/drive/v3/files';
 const syncKey=KEY+'.drive';
