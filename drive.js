@@ -4,6 +4,69 @@ const SCOPE='https://www.googleapis.com/auth/drive.file';
 const api='https://www.googleapis.com/drive/v3/files';
 const syncKey=KEY+'.drive';
 let token='',epoch=0,busy=false,timer,deadline=0;
+const sessionFlag=syncKey+'.session';
+let expiryTimer,retryTimer,authPending=false,loadingGoogle=false;
+// Store only the short-lived Drive grant, outside exported diary data.
+// The non-exportable key protects against copying ciphertext, not same-origin scripts.
+function grantDB(action){
+  return new Promise((resolve,reject)=>{
+    const open=indexedDB.open('gym-tracker-access',1);
+    open.onupgradeneeded=()=>open.result.createObjectStore('session');
+    open.onerror=()=>reject(open.error);
+    open.onsuccess=()=>{
+      const db=open.result,tx=db.transaction('session','readwrite');
+      const request=action(tx.objectStore('session'));
+      tx.oncomplete=()=>{db.close();resolve(request.result)};
+      tx.onabort=()=>{db.close();reject(tx.error)};
+    };
+  });
+}
+async function remember(run){
+  const key=await crypto.subtle.generateKey({name:'AES-GCM',length:256},false,['encrypt','decrypt']);
+  const iv=crypto.getRandomValues(new Uint8Array(12));
+  const bytes=await crypto.subtle.encrypt({name:'AES-GCM',iv},key,new TextEncoder().encode(token));
+  if(run===epoch)await grantDB(store=>store.put({key,iv,bytes,deadline},'drive'));
+}
+function forget(flag){
+  epoch++;token='';deadline=0;authPending=false;
+  clearTimeout(timer);clearTimeout(expiryTimer);clearTimeout(retryTimer);
+  localStorage.setItem(sessionFlag,flag);
+  grantDB(store=>store.delete('drive')).catch(()=>{});
+}
+function loginRequired(){
+  driveStatus((hasPending()?'Изменения сохранены только на устройстве. ':'')+
+    'Войдите в Google, чтобы продолжить синхронизацию.','login');
+}
+function expire(){
+  forget('expired');loginRequired();
+}
+function armExpiry(){
+  clearTimeout(expiryTimer);
+  expiryTimer=setTimeout(expire,Math.max(0,deadline-Date.now()));
+}
+async function restore(){
+  const flag=localStorage.getItem(sessionFlag);
+  if(flag!=='active')return localStatus();
+  const run=epoch;
+  driveStatus('Восстанавливаем подключение…','busy');
+  try{
+    const saved=await grantDB(store=>store.get('drive'));
+    if(run!==epoch)return;
+    if(!saved||!(saved.deadline>Date.now()))return expire();
+    const plain=await crypto.subtle.decrypt({name:'AES-GCM',iv:saved.iv},saved.key,saved.bytes);
+    if(run!==epoch)return;
+    token=new TextDecoder().decode(plain);deadline=saved.deadline;
+    armExpiry();await resume();
+  }catch{if(run===epoch)expire()}
+}
+function resume(){
+  if(authPending||busy)return;
+  if(!token)return localStatus();
+  if(Date.now()>=deadline)return expire();
+  if(!navigator.onLine)return driveStatus('После подключения к сети дневник проверит Google Диск.','offline');
+  clearTimeout(retryTimer);
+  return synchronize(false);
+}
 let message='Данные на этом устройстве. Подключите Google Диск для обмена с другими устройствами.';
 let state='local';
 const labels={local:'На устройстве',offline:'Без сети',busy:'Синхронизация…',pending:'Ожидает отправки',ok:'Синхронизировано',error:'Ошибка синхронизации',login:'Войти в Google'};
@@ -21,44 +84,52 @@ function driveStatus(text,next){
   signal.dataset.state=mode;
   signal.textContent=labels[mode];
   const label=document.getElementById('driveState');
+  const action=document.getElementById('driveAction');
+  if(action){
+    action.disabled=offline||authPending;
+    action.textContent=offline?'Нет сети':mode==='login'?'Войти в Google':token?'Синхронизировать':'Подключить Google Диск';
+  }
   if(label)label.textContent=mode==='offline'?
     'Нет интернета. '+(hasPending()?'Изменения ждут отправки. ':'')+'После подключения проверьте статус Google Диска.':message;
 }
 function localStatus(){
+  if(localStorage.getItem(sessionFlag)!=='off'&&(localStorage.getItem(syncKey)||localStorage.getItem(sessionFlag)))return loginRequired();
   if(hasPending())driveStatus('Изменения на устройстве. Подключите Диск, чтобы отправить их.','pending');
   else driveStatus('Для обмена между устройствами подключите Google Диск.','local');
 }
 function driveStop(){
-  epoch++; token='';clearTimeout(timer);
+  forget('off');
   localStatus();
 }
 function driveConnect(){
+  if(authPending||busy)return;
   if(!navigator.onLine)return driveStatus();
   if(!CLIENT_ID)return driveStatus('Подключение пока не настроено. Нужен идентификатор приложения Google.');
   if(token&&deadline>Date.now())return synchronize(true);
   if(!window.google?.accounts?.oauth2){
-    driveStatus('Загружаем вход Google…','busy');
-    const script=document.createElement('script');
-    script.src='https://accounts.google.com/gsi/client';
-    script.onload=()=>driveStatus('Нажмите «Подключить / синхронизировать» ещё раз для входа в Google.');
-    script.onerror=()=>driveStatus('Нет связи с Google. Проверьте интернет.','error');
-    document.head.append(script);return;
+    driveStatus('Загружаем вход Google…','busy');prepareGoogle();return;
   }
   const attempt=++epoch;
-  google.accounts.oauth2.initTokenClient({client_id:CLIENT_ID,scope:SCOPE,include_granted_scopes:false,
-    error_callback:()=>driveStatus('Окно входа закрыто или заблокировано.'),
+  authPending=true;
+  driveStatus('Подтвердите вход в окне Google.','busy');
+  try{google.accounts.oauth2.initTokenClient({client_id:CLIENT_ID,scope:SCOPE,include_granted_scopes:false,
+    error_callback:()=>{if(attempt===epoch){authPending=false;driveStatus('Окно входа закрыто или заблокировано. Повторите вход.');}},
     callback:r=>{
       if(epoch!==attempt)return;
+      authPending=false;
       if(!r.access_token||!google.accounts.oauth2.hasGrantedAllScopes(r,SCOPE))return driveStatus('Доступ к Диску не предоставлен.');
       token=r.access_token;deadline=Date.now()+Number(r.expires_in)*1000-30000;
+      armExpiry();
+      localStorage.setItem(sessionFlag,'active');
+      remember(attempt).catch(()=>{if(attempt===epoch)localStorage.setItem(sessionFlag,'expired')});
       synchronize(true);
-    }}).requestAccessToken();
+    }}).requestAccessToken()}catch{authPending=false;driveStatus('Не удалось открыть вход Google. Повторите попытку.')}
 }
 async function request(url,run,options={}){
   if(run!==epoch||!token)throw Error('Отключено');
   const response=await fetch(url,{...options,headers:{Authorization:'Bearer '+token},cache:'no-store',signal:AbortSignal.timeout(30000)});
   if(run!==epoch)throw Error('Отключено');
-  if(response.status===401){token='';throw Error('Войдите в Google заново.')}
+  if(response.status===401){expire();throw Error('Войдите в Google заново.')}
   if(!response.ok)throw Error('Ошибка Google Диска ('+response.status+').');
   return response.json();
 }
@@ -92,13 +163,14 @@ async function upload(raw,parent,run){
 }
 function driveChanged(){
   clearTimeout(timer);
-  driveStatus(token?'Запись сохранена на устройстве. Ожидается синхронизация…':'Запись сохранена на устройстве. Подключите Google Диск для отправки.','pending');
-  if(!token||!navigator.onLine)return;
+  if(!token)return localStatus();
+  driveStatus('Запись сохранена на устройстве. Ожидается синхронизация…','pending');
+  if(!navigator.onLine)return;
   timer=setTimeout(()=>synchronize(false),5000);
 }
 async function synchronize(manual){
   if(busy||!token||!navigator.onLine)return;
-  if(Date.now()>=deadline){token='';return driveStatus('Срок доступа истёк. Войдите в Google заново.')}
+  if(Date.now()>=deadline)return expire();
   if(document.querySelector('dialog[open],input:focus')&&!manual&&!hasPending())return;
   const run=epoch;
   busy=true;
@@ -140,17 +212,39 @@ async function synchronize(manual){
     }
     driveStatus('Синхронизировано · '+new Date().toLocaleTimeString('ru-RU'),'ok');
   }catch(e){
-    if(run===epoch)driveStatus((e.name==='Error'?e.message:'Сбой связи или недостаточно места.')+' Синхронизация не завершена.','error');
+    if(run===epoch){
+      driveStatus((e.name==='Error'?e.message:'Сбой связи или недостаточно места.')+' Синхронизация не завершена.','error');
+      if(e.name==='TypeError'||e.name==='TimeoutError'){
+        clearTimeout(retryTimer);retryTimer=setTimeout(resume,12000);
+      }
+    }
   }finally{
     busy=false;
-    if(run===epoch&&state==='busy')driveChanged();
+    if(run===epoch&&(state==='busy'||state==='pending'))driveChanged();
   }
 }
 setInterval(()=>{if(!document.hidden)synchronize(false)},90000);
 window.addEventListener('offline',()=>driveStatus());
-window.addEventListener('online',()=>token?synchronize(false):localStatus());
-window.addEventListener('focus',()=>{if(token)synchronize(false)});
-document.addEventListener('visibilitychange',()=>{
-  if(token&&(!document.hidden||hasPending()))synchronize(false);
+function prepareGoogle(){
+  if(!navigator.onLine||loadingGoogle||window.google?.accounts?.oauth2)return;
+  loadingGoogle=true;
+  const script=document.createElement('script');
+  script.src='https://accounts.google.com/gsi/client';
+  script.onload=()=>{loadingGoogle=false;if(!token&&state==='busy'&&!authPending)driveStatus('Для подключения нажмите «Войти в Google».')};
+  script.onerror=()=>{loadingGoogle=false;if(!token&&state==='busy')driveStatus('Нет связи с Google. Проверьте интернет.','error')};
+  document.head.append(script);
+}
+window.addEventListener('online',()=>{
+  resume();
+  if(!token&&localStorage.getItem(sessionFlag)!=='off'&&localStorage.getItem(syncKey))prepareGoogle();
 });
-localStatus();
+window.addEventListener('focus',()=>{if(token)resume()});
+window.addEventListener('storage',event=>{
+  if(event.key!==sessionFlag)return;
+  epoch++;token='';clearTimeout(expiryTimer);authPending=false;localStatus();
+});
+document.addEventListener('visibilitychange',()=>{
+  if(token&&(!document.hidden||hasPending()))resume();
+});
+restore();
+if(localStorage.getItem(sessionFlag)!=='off'&&localStorage.getItem(syncKey))prepareGoogle();

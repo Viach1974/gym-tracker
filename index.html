@@ -34,7 +34,7 @@
   #signal[data-state="ok"]{color:var(--accent)}
   #signal[data-state="busy"]{color:var(--accent2)}
   #signal[data-state="offline"],#signal[data-state="pending"]{color:#fbbf24}
-  #signal[data-state="error"]{color:#fda4af}
+  #signal[data-state="error"],#signal[data-state="login"]{color:#fda4af}
   #install[hidden]{display:none}
   .streakpill{display:flex;align-items:center;gap:6px;background:var(--card);border:1px solid var(--line);
     padding:7px 12px;border-radius:999px;font-weight:700}
@@ -923,9 +923,9 @@ function renderMore(){
   let h=`<h2 class="title">Программа и данные</h2>
     <div class="card" style="margin-top:12px"><b>Google Диск</b>
     <p id="driveState" role="status" class="small"></p>
-    <button class="btn sm" onclick="driveConnect()">Подключить / синхронизировать</button>
+    <button class="btn sm" id="driveAction" onclick="driveConnect()">Подключить / синхронизировать</button>
     <button class="btn ghost sm" style="margin-top:8px" onclick="driveStop()">Отключить на этом устройстве</button>
-    <p class="hint">Используйте один аккаунт на всех устройствах. Пока страница открыта и доступ активен, изменения сохраняются на Диске отдельными копиями. Отключение оставляет локальные данные в браузере.</p></div>
+    <p class="hint">На этом устройстве сохраняется временный доступ к Диску. Дневник проверяет изменения при запуске и возвращении сети. Если Google запросит вход, выберите тот же аккаунт. Отключение удаляет сохранённый доступ, но оставляет записи.</p></div>
     <div class="card"><b>Приложение на телефоне</b>
     <p class="small" id="offlineInfo"></p>
     <button id="install" class="btn sm" hidden onclick="installGym()">Установить приложение</button>
