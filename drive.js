@@ -64,13 +64,17 @@ function resume(){
   if(authPending||busy)return;
   if(!token)return localStatus();
   if(Date.now()>=deadline)return expire();
-  if(!navigator.onLine)return driveStatus('После подключения к сети дневник проверит Google Диск.','offline');
-  clearTimeout(retryTimer);
-  return synchronize(false);
+  if(state==='error'){driveStatus();return}
+  showManualStatus();
+}
+function showManualStatus(){
+  let base={};try{base=JSON.parse(localStorage.getItem(syncKey)||'{}')}catch{}
+  if(hasPending()||!base.id)driveStatus('Данные на устройстве. Нажмите «Синхронизировать», чтобы обменяться копиями с Google Диском.','pending');
+  else driveStatus('Локальная копия сохранена'+(base.at?' · последняя синхронизация '+new Date(base.at).toLocaleString('ru-RU'):'')+'. Нажмите «Синхронизировать», чтобы проверить Диск.','ready');
 }
 let message='Данные на этом устройстве. Подключите Google Диск для обмена с другими устройствами.';
 let state='local';
-const labels={local:'На устройстве',offline:'Без сети',busy:'Синхронизация…',pending:'Ожидает отправки',ok:'Синхронизировано',error:'Ошибка синхронизации',login:'Войти в Google'};
+const labels={local:'На устройстве',offline:'Без сети',busy:'Синхронизация…',pending:'Не синхронизировано',ready:'Локальная копия',ok:'Синхронизировано',error:'Ошибка синхронизации',login:'Войти в Google'};
 function hasPending(){
   try{
     const raw=localStorage.getItem(KEY);
@@ -87,11 +91,13 @@ function driveStatus(text,next){
   const label=document.getElementById('driveState');
   const action=document.getElementById('driveAction');
   if(action){
-    action.disabled=offline||authPending;
+    action.disabled=offline||authPending||busy||loadingGoogle;
     action.textContent=offline?'Нет сети':mode==='login'?'Войти в Google':token?'Синхронизировать':'Подключить Google Диск';
   }
+  const previous=document.getElementById('drivePrevious');
+  if(previous)previous.hidden=!localStorage.getItem(syncKey+'.before');
   if(label)label.textContent=mode==='offline'?
-    'Нет интернета. '+(hasPending()?'Изменения ждут отправки. ':'')+'После подключения проверьте статус Google Диска.':message;
+    'Нет интернета. '+(hasPending()?'Изменения ждут отправки. ':'')+'После подключения нажмите «Синхронизировать».':message;
 }
 function localStatus(){
   if(localStorage.getItem(sessionFlag)!=='off'&&(localStorage.getItem(syncKey)||localStorage.getItem(sessionFlag)))return loginRequired();
@@ -191,16 +197,42 @@ async function upload(raw,parent,run){
   return request('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,parents',run,{method:'POST',body:form});
 }
 function driveChanged(){
-  clearTimeout(timer);
+  if(busy)return;
   if(!token)return localStatus();
-  driveStatus('Запись сохранена на устройстве. Ожидается синхронизация…','pending');
-  if(!navigator.onLine)return;
-  timer=setTimeout(()=>synchronize(false),5000);
+  if(Date.now()>=deadline)return expire();
+  showManualStatus();
+}
+function completedCount(value){return Object.values(value?.sessions||{}).filter(s=>s?.completed).length}
+function chooseConflict(local,remote,head){
+  const dialog=document.getElementById('driveConflict');
+  const here=completedCount(local),there=completedCount(remote);
+  document.getElementById('conflictLocal').textContent='На устройстве: '+here+' завершённых тренировок.';
+  document.getElementById('conflictRemote').textContent='На Диске: '+there+' завершённых тренировок · '+new Date(head.createdTime).toLocaleString('ru-RU')+'.';
+  return new Promise(resolve=>{
+    let settled=false;
+    const finish=value=>{if(settled)return;settled=true;dialog.removeEventListener('close',close);resolve(value)};
+    const close=()=>finish('cancel');
+    const pick=value=>{finish(value);dialog.close()};
+    dialog.addEventListener('close',close,{once:true});
+    document.getElementById('chooseLocal').onclick=()=>{if(here<there&&!confirm('На устройстве меньше тренировок. Сделать эту копию новой версией на Диске? Старая облачная версия пока сохранится в истории.'))return;pick('local')};
+    document.getElementById('chooseRemote').onclick=()=>{if(there<here&&!confirm('На Диске меньше тренировок. Заменить локальную копию? Текущая копия будет сохранена отдельно.'))return;pick('remote')};
+    document.getElementById('chooseCancel').onclick=()=>pick('cancel');
+    dialog.showModal();
+  });
+}
+function downloadPrevious(){
+  const raw=localStorage.getItem(syncKey+'.before');if(!raw)return;
+  const blob=new Blob([raw],{type:'application/json'}),a=document.createElement('a');
+  a.href=URL.createObjectURL(blob);a.download='gym-before-sync-'+todayStr()+'.json';a.click();
+  setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+}
+async function ensureSameHead(head,run){
+  const fresh=tips(await listFiles('snapshot1',run));
+  if(fresh.length!==1||fresh[0].id!==head.id)throw Error('На Диске появилась ещё одна версия. Нажмите «Синхронизировать» снова.');
 }
 async function synchronize(manual){
-  if(busy||!token||!navigator.onLine)return;
+  if(!manual||busy||!token||!navigator.onLine)return;
   if(Date.now()>=deadline)return expire();
-  if(document.querySelector('dialog[open],input:focus')&&!manual&&!hasPending())return;
   const run=epoch;
   busy=true;
   const raw=JSON.stringify(data);
@@ -212,7 +244,7 @@ async function synchronize(manual){
     const files=await listFiles('snapshot1',run);
     if(!unchanged())return;
     const heads=tips(files);
-    if(heads.length>1||(!heads.length&&files.length))throw Error('На Диске несколько независимых версий. Скачайте локальную копию и сравните файлы в папке «Дневник тренировок». Автозапись остановлена.');
+    if(heads.length>1||(!heads.length&&files.length))throw Error('На Диске несколько независимых версий. Скачайте локальную копию и сравните файлы в папке «Дневник тренировок». Синхронизация остановлена.');
     const head=heads[0];
     let latest=head;
     const missing=base.id&&!files.some(f=>f.id===base.id);
@@ -225,27 +257,40 @@ async function synchronize(manual){
       if(!remote?.sessions||!remote.meta||!remote.settings)throw Error('Неверный формат облачной копии.');
       if(!unchanged())return;
       const incoming=JSON.stringify(remote);
+      let selected='remote';
       if(incoming!==raw){
         const dirty=base.raw!==raw&&!!localStorage.getItem(KEY);
-        if(dirty||!base.id){
-          if(!manual||!confirm('На Диске есть другая версия от '+new Date(head.createdTime).toLocaleString('ru-RU')+'. Загрузить её на устройство? Текущая версия останется в браузере отдельной копией. Для сохранения в файл сначала нажмите «Отмена» и скачайте копию.'))throw Error('Версии различаются. Скачайте локальную копию и нажмите «Синхронизировать».');
+        if(dirty||!base.id||completedCount(remote)<completedCount(data)){
+          selected=await chooseConflict(data,remote,head);
+          if(!unchanged())throw Error('Данные изменились во время выбора. Повторите синхронизацию.');
+          if(selected==='cancel'){driveStatus('Обмен отменён. Обе копии сохранены без изменений.','pending');return}
+          await ensureSameHead(head,run);
+          if(!unchanged())throw Error('Данные изменились во время проверки. Повторите синхронизацию.');
         }
-        if(document.querySelector('dialog[open],input:focus'))throw Error('Завершите редактирование перед загрузкой.');
-        localStorage.setItem(syncKey+'.before',raw);
-        localStorage.setItem(KEY,incoming);data=remote;
-        localStorage.setItem(BKEY,incoming);
-        render();
-      }
-      localStorage.setItem(syncKey,JSON.stringify({id:head.id,raw:incoming,folder:head.parents?.[0]}));
+        if(selected==='local'){
+          const result=await upload(raw,head.id,run);
+          if(run!==epoch)return;
+          latest=result;
+          localStorage.setItem(syncKey,JSON.stringify({id:result.id,raw,folder:result.parents?.[0],at:Date.now()}));
+          if(!unchanged())return;
+        }else{
+          if(document.querySelector('dialog[open],input:focus'))throw Error('Завершите редактирование перед загрузкой.');
+          localStorage.setItem(syncKey+'.before',raw);
+          localStorage.setItem(KEY,incoming);data=remote;
+          localStorage.setItem(BKEY,incoming);
+          localStorage.setItem(syncKey,JSON.stringify({id:head.id,raw:incoming,folder:head.parents?.[0],at:Date.now()}));
+          render();
+        }
+      }else localStorage.setItem(syncKey,JSON.stringify({id:head.id,raw:incoming,folder:head.parents?.[0],at:Date.now()}));
     }else if(!head||base.raw!==raw){
-      if(!head&&(!manual||!confirm('Создать первую копию текущего дневника в вашем Google Диске? Если у вас есть файл с другого устройства, сначала загрузите его в разделе «Ещё».')))return driveStop();
+      if(!head&&!confirm('Создать первую копию текущего дневника в вашем Google Диске?')){driveStatus('Создание копии отменено. Данные на устройстве.','pending');return}
       const result=await upload(raw,head?.id,run);
       if(run!==epoch)return;
       latest=result;
-      localStorage.setItem(syncKey,JSON.stringify({id:result.id,raw,folder:result.parents?.[0]}));
-      if(!unchanged())return driveChanged();
-    }else if(!base.folder&&head.parents?.[0]){
-      localStorage.setItem(syncKey,JSON.stringify({...base,folder:head.parents[0]}));
+      localStorage.setItem(syncKey,JSON.stringify({id:result.id,raw,folder:result.parents?.[0],at:Date.now()}));
+      if(!unchanged())return;
+    }else if(head){
+      localStorage.setItem(syncKey,JSON.stringify({...base,folder:base.folder||head.parents?.[0],at:Date.now()}));
     }
     driveStatus('Синхронизировано · '+new Date().toLocaleTimeString('ru-RU'),'ok');
     if(files.length+(latest===head?0:1)>keepCopies){
@@ -259,16 +304,12 @@ async function synchronize(manual){
   }catch(e){
     if(run===epoch){
       driveStatus((e.name==='Error'?e.message:'Сбой связи или недостаточно места.')+' Синхронизация не завершена.','error');
-      if(e.name==='TypeError'||e.name==='TimeoutError'){
-        clearTimeout(retryTimer);retryTimer=setTimeout(resume,12000);
-      }
     }
   }finally{
     busy=false;
-    if(run===epoch&&(state==='busy'||state==='pending'))driveChanged();
+    if(run===epoch){if(state==='busy')showManualStatus();else driveStatus()}
   }
 }
-setInterval(()=>{if(!document.hidden)synchronize(false)},90000);
 window.addEventListener('offline',()=>driveStatus());
 function prepareGoogle(){
   if(!navigator.onLine||loadingGoogle||window.google?.accounts?.oauth2)return;
@@ -279,17 +320,12 @@ function prepareGoogle(){
   script.onerror=()=>{loadingGoogle=false;if(!token&&state==='busy')driveStatus('Нет связи с Google. Проверьте интернет.','error')};
   document.head.append(script);
 }
-window.addEventListener('online',()=>{
-  resume();
-  if(!token&&localStorage.getItem(sessionFlag)!=='off'&&localStorage.getItem(syncKey))prepareGoogle();
-});
-window.addEventListener('focus',()=>{if(token)resume()});
+window.addEventListener('online',()=>resume());
+window.addEventListener('focus',()=>resume());
 window.addEventListener('storage',event=>{
   if(event.key!==sessionFlag)return;
   epoch++;token='';clearTimeout(expiryTimer);authPending=false;localStatus();
 });
-document.addEventListener('visibilitychange',()=>{
-  if(token&&(!document.hidden||hasPending()))resume();
-});
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)resume()});
+
 restore();
-if(localStorage.getItem(sessionFlag)!=='off'&&localStorage.getItem(syncKey))prepareGoogle();
