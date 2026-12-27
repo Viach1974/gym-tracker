@@ -8,9 +8,10 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Тренировки">
 <meta name="theme-color" content="#0B0F14">
+<link rel="manifest" href="./manifest.webmanifest">
 <title>Дневник тренировок</title>
-<link rel="apple-touch-icon" href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAALQAAAC0CAYAAAA9zQYyAAAB20lEQVR42u3dsQ0AEABFQb1CYxTLmstArCARElxxC3yvFEJMucMrghEQNAgaBA2CRtAgaBA0CBoEjaBB0CBoEDQIGkGDoEHQIGgQNIIGQYOgQdAgaAQNggZBg6BB0AgaBA2CBkGDoBE0CBoEDYJG0IZA0CBoEDQIGkGDoEHQIGgQNIIGQYOgQdAgaAQNggZBg6BB0AgaBA2CBkHDZUGXVqc4TDsLGkEbWtCCNrSgBS1oOwsaQRsaQRta0ILeObTw7SdoQQv6luEF/eeugha0oA0vaEEb3q6CFrRdBS1oQRte0II2vKAFbXi7ClrQdhU0Jwla0IIWNIIWNIIWNIIWtKAFLWhBCxpBCxpBCxpBC1rQghaFoAXtcpJdBS1oQRte0II2vF0FLWi7ClrQdhW0oAVteEEL2vB2FbSg7erBc0HbT9CCFrTPbHwaJGhB21nQgrazoBG0oRG0oQUtaEHbWdCCtvM7QYOgETQIGgQNggZBI2gQNAgaBA2CRtAgaBA0CBoEjaBB0CBoEDQIGkGDoEHQIGgQNIIGQYOgQdAgaAQNggZBg6ARNAgaBA2CBkEjaBA0CBoEDYJG0CBoEDQIGgSNoEHQIGgQNAgaQYOgQdAgaBA0ggZBg6BhwQAV2gRcEubEIgAAAABJRU5ErkJggg==">
-<link rel="icon" href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAALQAAAC0CAYAAAA9zQYyAAAB20lEQVR42u3dsQ0AEABFQb1CYxTLmstArCARElxxC3yvFEJMucMrghEQNAgaBA2CRtAgaBA0CBoEjaBB0CBoEDQIGkGDoEHQIGgQNIIGQYOgQdAgaAQNggZBg6BB0AgaBA2CBkGDoBE0CBoEDYJG0IZA0CBoEDQIGkGDoEHQIGgQNIIGQYOgQdAgaAQNggZBg6BB0AgaBA2CBkHDZUGXVqc4TDsLGkEbWtCCNrSgBS1oOwsaQRsaQRta0ILeObTw7SdoQQv6luEF/eeugha0oA0vaEEb3q6CFrRdBS1oQRte0II2vKAFbXi7ClrQdhU0Jwla0IIWNIIWNIIWNIIWtKAFLWhBCxpBCxpBCxpBC1rQghaFoAXtcpJdBS1oQRte0II2vF0FLWi7ClrQdhW0oAVteEEL2vB2FbSg7erBc0HbT9CCFrTPbHwaJGhB21nQgrazoBG0oRG0oQUtaEHbWdCCtvM7QYOgETQIGgQNggZBI2gQNAgaBA2CRtAgaBA0CBoEjaBB0CBoEDQIGkGDoEHQIGgQNIIGQYOgQdAgaAQNggZBg6ARNAgaBA2CBkEjaBA0CBoEDYJG0CBoEDQIGgSNoEHQIGgQNAgaQYOgQdAgaBA0ggZBg6BhwQAV2gRcEubEIgAAAABJRU5ErkJggg==">
+<link rel="apple-touch-icon" href="./icon-192.png">
+<link rel="icon" href="./icon-192.png">
 <style>
   :root{
     --bg:#0B0F14; --card:#141A22; --card2:#1B232E; --line:#26303C;
@@ -25,7 +26,16 @@
   header{position:sticky;top:0;z-index:10;background:linear-gradient(180deg,var(--bg) 70%,transparent);
     padding:calc(12px + env(safe-area-inset-top)) 16px 10px}
   .hdr{display:flex;align-items:center;justify-content:space-between;max-width:520px;margin:0 auto}
-  .brand{font-weight:700;font-size:18px;letter-spacing:.2px}
+  .brand{font-weight:700;font-size:clamp(15px,4.7vw,18px);letter-spacing:.2px}
+  .identity{display:flex;align-items:center;gap:9px}
+  .identity img{border-radius:12px}
+  #signal{display:flex;align-items:center;gap:6px;border:0;background:none;padding:4px 0;color:var(--muted);font-family:inherit;font-weight:600;font-size:12px}
+  #signal::before{content:'';width:7px;height:7px;background:currentColor;border-radius:50%}
+  #signal[data-state="ok"]{color:var(--accent)}
+  #signal[data-state="busy"]{color:var(--accent2)}
+  #signal[data-state="offline"],#signal[data-state="pending"]{color:#fbbf24}
+  #signal[data-state="error"]{color:#fda4af}
+  #install[hidden]{display:none}
   .streakpill{display:flex;align-items:center;gap:6px;background:var(--card);border:1px solid var(--line);
     padding:7px 12px;border-radius:999px;font-weight:700}
   .streakpill .n{color:var(--accent);font-size:16px}
@@ -143,7 +153,10 @@
 </head>
 <body>
 <header><div class="hdr">
-  <div class="brand">💪 Дневник тренировок</div>
+  <div class="identity"><img src="./icon-192.png" alt="" width="40" height="40">
+    <div><div class="brand">Дневник тренировок</div>
+    <button id="signal" onclick="document.querySelector('[data-tab=more]').click()" title="Состояние Google Диска">На устройстве</button></div>
+  </div>
   <div class="streakpill"><span class="f">🔥</span><span class="n" id="streakHdr">0</span></div>
 </div></header>
 
@@ -290,7 +303,7 @@ function save(){
   try{
     localStorage.setItem(KEY,j);
     if(data.custom||data.exerciseChanges||data.plans||data.workouts||data.weeks||Object.keys(data.sessions).length)localStorage.setItem(BKEY,j);
-  }catch(e){alert('Не удалось сохранить данные в браузере. Скачайте копию в разделе «Ещё».');return}
+  }catch(e){window.driveStatus?.('Ошибка сохранения. Скачайте копию на устройство.','error');alert('Не удалось сохранить данные в браузере. Скачайте копию в разделе «Ещё».');return}
   window.driveChanged?.();
 }
 
@@ -913,6 +926,10 @@ function renderMore(){
     <button class="btn sm" onclick="driveConnect()">Подключить / синхронизировать</button>
     <button class="btn ghost sm" style="margin-top:8px" onclick="driveStop()">Отключить на этом устройстве</button>
     <p class="hint">Используйте один аккаунт на всех устройствах. Пока страница открыта и доступ активен, изменения сохраняются на Диске отдельными копиями. Отключение оставляет локальные данные в браузере.</p></div>
+    <div class="card"><b>Приложение на телефоне</b>
+    <p class="small" id="offlineInfo"></p>
+    <button id="install" class="btn sm" hidden onclick="installGym()">Установить приложение</button>
+    <p id="installTip" class="hint">В Chrome на Android откройте ⋮ → «Добавить на главный экран» → «Установить».</p></div>
     <button class="btn ghost sm" onclick="openLibrary()">Все упражнения</button>`+planner();
   h+=`<div class="card"><div class="small muted" style="margin-bottom:10px">Сохраните независимую резервную копию на устройстве.</div>
     <div class="row" style="gap:10px;margin-bottom:10px">
@@ -926,6 +943,7 @@ function renderMore(){
   h+=`<div class="center muted tiny" style="margin:10px 0 4px">Тренировок — ${n} · Начало — ${data.meta.startDate?pretty(data.meta.startDate):'—'}</div>`;
   done(h);
   window.driveStatus?.();
+  window.showInstall?.();
 }
 function exportData(){
   const blob=new Blob([JSON.stringify(data,null,2)],{type:'application/json'});
@@ -944,5 +962,41 @@ document.querySelectorAll('.tab').forEach(b=>b.onclick=()=>{tab=b.dataset.tab;if
 render();
 </script>
 <script src="./drive.js"></script>
+<script>
+let installEvent,offlineInfo='Подготовка к работе без интернета…';
+const standalone=matchMedia('(display-mode: standalone)');
+function showInstall(){
+  const info=byId('offlineInfo');
+  if(!info)return;
+  info.textContent=offlineInfo;
+  byId('install').hidden=!installEvent||standalone.matches;
+  byId('installTip').hidden=!!installEvent||standalone.matches;
+}
+window.addEventListener('beforeinstallprompt',event=>{
+  event.preventDefault();installEvent=event;showInstall();
+});
+async function installGym(){
+  if(!installEvent)return;
+  const prompt=installEvent;installEvent=null;
+  await prompt.prompt();showInstall();
+}
+window.addEventListener('appinstalled',()=>{installEvent=null;showInstall()});
+function offlineStatus(text){offlineInfo=text;showInstall()}
+if('serviceWorker' in navigator){
+  navigator.serviceWorker.register('./sw.js',{updateViaCache:'none'}).then(reg=>{
+    const watch=()=>{
+      const worker=reg.installing;
+      if(worker)worker.addEventListener('statechange',()=>{
+        if(worker.state==='redundant'&&!reg.active)offlineStatus('Не удалось скачать файлы. Обновите страницу при подключении к сети.');
+        if(worker.state==='installed'&&reg.active)offlineStatus('Обновление готово. Закройте все окна дневника и откройте его снова.');
+      });
+    };
+    watch();reg.addEventListener('updatefound',watch);
+    navigator.serviceWorker.ready.then(()=>offlineStatus(reg.waiting?
+      'Обновление готово. Закройте все окна дневника и откройте его снова.':
+      'Готово к работе без интернета. Записи сохраняются на устройстве.'));
+  }).catch(()=>offlineStatus('Офлайн-запуск недоступен. Проверьте подключение и обновите страницу.'));
+}else offlineStatus('Этот браузер не поддерживает офлайн-запуск.');
+</script>
 </body>
 </html>

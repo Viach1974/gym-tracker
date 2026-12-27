@@ -5,24 +5,43 @@ const api='https://www.googleapis.com/drive/v3/files';
 const syncKey=KEY+'.drive';
 let token='',epoch=0,busy=false,timer,deadline=0;
 let message='Данные на этом устройстве. Подключите Google Диск для обмена с другими устройствами.';
-function driveStatus(text){
-  if(text)message=text;
+let state='local';
+const labels={local:'На устройстве',offline:'Без сети',busy:'Синхронизация…',pending:'Ожидает отправки',ok:'Синхронизировано',error:'Ошибка синхронизации',login:'Войти в Google'};
+function hasPending(){
+  try{
+    const raw=localStorage.getItem(KEY);
+    return !!raw&&JSON.parse(localStorage.getItem(syncKey)||'{}').raw!==raw;
+  }catch{return true}
+}
+function driveStatus(text,next){
+  if(text){message=text;state=next||'login'}
+  const offline=!navigator.onLine;
+  const mode=offline&&state!=='error'?'offline':state;
+  const signal=document.getElementById('signal');
+  signal.dataset.state=mode;
+  signal.textContent=labels[mode];
   const label=document.getElementById('driveState');
-  if(label)label.textContent=message;
+  if(label)label.textContent=mode==='offline'?
+    'Нет интернета. '+(hasPending()?'Изменения ждут отправки. ':'')+'После подключения проверьте статус Google Диска.':message;
+}
+function localStatus(){
+  if(hasPending())driveStatus('Изменения на устройстве. Подключите Диск, чтобы отправить их.','pending');
+  else driveStatus('Для обмена между устройствами подключите Google Диск.','local');
 }
 function driveStop(){
   epoch++; token='';clearTimeout(timer);
-  driveStatus('Связь с Диском отключена. Данные на устройстве сохранены.');
+  localStatus();
 }
 function driveConnect(){
+  if(!navigator.onLine)return driveStatus();
   if(!CLIENT_ID)return driveStatus('Подключение пока не настроено. Нужен идентификатор приложения Google.');
   if(token&&deadline>Date.now())return synchronize(true);
   if(!window.google?.accounts?.oauth2){
-    driveStatus('Загружаем вход Google…');
+    driveStatus('Загружаем вход Google…','busy');
     const script=document.createElement('script');
     script.src='https://accounts.google.com/gsi/client';
     script.onload=()=>driveStatus('Нажмите «Подключить / синхронизировать» ещё раз для входа в Google.');
-    script.onerror=()=>driveStatus('Нет связи с Google. Проверьте интернет.');
+    script.onerror=()=>driveStatus('Нет связи с Google. Проверьте интернет.','error');
     document.head.append(script);return;
   }
   const attempt=++epoch;
@@ -73,20 +92,20 @@ async function upload(raw,parent,run){
 }
 function driveChanged(){
   clearTimeout(timer);
-  if(!token)return driveStatus('Сохранено в браузере. Для синхронизации подключите Google Диск.');
-  driveStatus('Сохранено в браузере. Ожидается синхронизация…');
+  driveStatus(token?'Запись сохранена на устройстве. Ожидается синхронизация…':'Запись сохранена на устройстве. Подключите Google Диск для отправки.','pending');
+  if(!token||!navigator.onLine)return;
   timer=setTimeout(()=>synchronize(false),5000);
 }
 async function synchronize(manual){
-  if(busy||!token)return;
+  if(busy||!token||!navigator.onLine)return;
   if(Date.now()>=deadline){token='';return driveStatus('Срок доступа истёк. Войдите в Google заново.')}
-  if(document.querySelector('dialog[open],input:focus')&&!manual)return;
+  if(document.querySelector('dialog[open],input:focus')&&!manual&&!hasPending())return;
   const run=epoch;
   busy=true;
   const raw=JSON.stringify(data);
   const unchanged=()=>run===epoch&&raw===JSON.stringify(data)&&(!localStorage.getItem(KEY)||localStorage.getItem(KEY)===raw);
   try{
-    driveStatus('Проверяем версии…');
+    driveStatus('Проверяем версии…','busy');
     if(!unchanged())throw Error('Обновите страницу. Данные изменены в другой вкладке.');
     const base=JSON.parse(localStorage.getItem(syncKey)||'{}');
     const files=await listFiles('snapshot1',run);
@@ -119,11 +138,19 @@ async function synchronize(manual){
       localStorage.setItem(syncKey,JSON.stringify({id:result.id,raw}));
       if(!unchanged())return driveChanged();
     }
-    driveStatus('Синхронизировано · '+new Date().toLocaleTimeString('ru-RU'));
+    driveStatus('Синхронизировано · '+new Date().toLocaleTimeString('ru-RU'),'ok');
   }catch(e){
-    if(run===epoch)driveStatus((e.name==='Error'?e.message:'Сбой связи или недостаточно места.')+' Синхронизация не завершена.');
-  }finally{busy=false}
+    if(run===epoch)driveStatus((e.name==='Error'?e.message:'Сбой связи или недостаточно места.')+' Синхронизация не завершена.','error');
+  }finally{
+    busy=false;
+    if(run===epoch&&state==='busy')driveChanged();
+  }
 }
 setInterval(()=>{if(!document.hidden)synchronize(false)},90000);
-window.addEventListener('online',()=>synchronize(false));
+window.addEventListener('offline',()=>driveStatus());
+window.addEventListener('online',()=>token?synchronize(false):localStatus());
 window.addEventListener('focus',()=>{if(token)synchronize(false)});
+document.addEventListener('visibilitychange',()=>{
+  if(token&&(!document.hidden||hasPending()))synchronize(false);
+});
+localStatus();
